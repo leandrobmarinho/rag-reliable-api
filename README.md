@@ -36,6 +36,67 @@ This service answers **internal** questions from a **small curated** set of Mark
 
 `**/rag` flow:** middleware → retrieve → threshold gate → (optional) LLM with JSON contract → validate → attach **server-side** `sources` (scores, excerpts) → log retrieval and decision.
 
+### Diagrams
+
+High-level placement of the moving parts (middleware, routes, services, data):
+
+```mermaid
+flowchart LR
+  subgraph clientLayer [Client]
+    C[HTTP client]
+  end
+  subgraph apiLayer [FastAPI app]
+    MW[RequestIdMiddleware]
+    R[routes.py]
+  end
+  subgraph servicesLayer [Services]
+    LLM[LLMClient]
+    RS[RagService]
+    RET[TfidfRetriever]
+  end
+  subgraph dataLayer [On disk]
+    KB[data/*.md]
+  end
+  C --> MW --> R
+  R -->|POST /chat| LLM
+  R -->|POST /rag| RS
+  RS --> RET
+  RET --> KB
+  RS --> LLM
+```
+
+`POST /chat`: one straight path from the HTTP layer to the LLM (no retrieval).
+
+```mermaid
+flowchart TB
+  subgraph chatPath [POST /chat]
+    A[Incoming JSON: message] --> B[Attach X-Request-ID]
+    B --> C[Validate ChatRequest]
+    C --> D[LLMClient.complete system + user]
+    D --> E[ChatResponse + log latency_ms]
+  end
+```
+
+`POST /rag`: retrieval first; the LLM runs only when at least one chunk clears the similarity threshold. Invalid model JSON still returns a safe fallback (with `sources` populated when chunks were retrieved).
+
+```mermaid
+flowchart TB
+  subgraph ragPath [POST /rag]
+    Q[Incoming JSON: query] --> ID[Attach X-Request-ID]
+    ID --> TF[TfidfRetriever: top-k cosine scores]
+    TF --> G{Any chunk score >= RAG_MIN_SIMILARITY?}
+    G -->|no| F1[Grounded fallback text]
+    F1 --> L1[Log decision: no_relevant_context]
+    G -->|yes| P[Prompt with CONTEXT snippets only]
+    P --> LM[LLM returns JSON string]
+    LM --> V{Parse RagLLMOutput Pydantic model?}
+    V -->|no| F2[Grounded fallback + sources from retriever]
+    F2 --> L2[Log decision: parse_error]
+    V -->|yes| OK[RagResponse grounded + server sources]
+    OK --> L3[Log decision: ok]
+  end
+```
+
 ---
 
 ## File-by-file overview
